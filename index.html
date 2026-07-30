@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Liffey Pharmacy - AI Assistant</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 750px; margin: 20px auto; padding: 15px; background: #f8f9fa; }
+    .disclosure { background: #e7f3ff; border-left: 4px solid #0d6efd; padding: 12px; margin-bottom: 15px; border-radius: 4px; font-size: 0.9em; }
+    .key-box { background: #fff3cd; border: 1px solid #ffe69c; padding: 10px; margin-bottom: 15px; border-radius: 4px; display: flex; gap: 10px; align-items: center; }
+    #chatbox { border: 1px solid #dee2e6; height: 400px; overflow-y: auto; padding: 15px; border-radius: 8px; background: #ffffff; margin-bottom: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+    .msg { margin-bottom: 12px; line-height: 1.4; }
+    .user { color: #0a58ca; font-weight: bold; }
+    .bot { color: #146c43; }
+    .sys { color: #6c757d; font-size: 0.85em; font-style: italic; }
+    .input-area { display: flex; gap: 10px; }
+    input[type="text"] { flex: 1; padding: 10px; border: 1px solid #ced4da; border-radius: 6px; font-size: 1em; }
+    button { padding: 10px 20px; background: #198754; color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; }
+    button:disabled { background: #6c757d; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+
+  <!-- Task 5: EU AI Act Article 50 Disclosure -->
+  <div class="disclosure">
+    🤖 <strong>AI Transparency Notice:</strong> You are interacting with an artificial intelligence assistant. This chatbot retrieves live product data and clinical drug info to answer customer queries.
+  </div>
+
+  <!-- Safe Key Input Bar (Prevents GitHub Secret Scanning Revocation) -->
+  <div class="key-box">
+    <label for="apiKeyInput"><strong>Gemini API Key:</strong></label>
+    <input type="text" id="apiKeyInput" placeholder="Paste your API key here to test..." style="flex:1; padding:6px;">
+  </div>
+
+  <h2>Liffey Pharmacy Live Customer Support</h2>
+  
+  <div id="chatbox"></div>
+
+  <div class="input-area">
+    <input type="text" id="userInput" placeholder="Ask about prices, stock, off-topic questions, or RxNorm info..." onkeydown="if(event.key==='Enter') processQuery()">
+    <button id="sendBtn" onclick="processQuery()">Send</button>
+  </div>
+
+<script>
+  // ASSIGNED DATA SOURCES FOR LIFFEY PHARMACY (ID ending in 9)
+  const SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/1-4Ts225vZjeDYvF4enj7fp4oMqpAq_e8pjGv2-Nse9c/export?format=csv";
+  const RXNORM_URL = "https://rxnav.nlm.nih.gov/REST/drugs.json?name=";
+
+  // Task 2: Live Fetch from Google Sheet (No Caching)
+  async function fetchLiveSheet() {
+    console.log("Fetching live sheet data...");
+    const response = await fetch(`${SHEET_CSV_URL}&nocache=${Date.now()}`);
+    return await response.text();
+  }
+
+  // Task 4: Live Fetch from Paired Public API (RxNorm)
+  async function fetchRxNorm(drugName) {
+    try {
+      const response = await fetch(`${RXNORM_URL}${encodeURIComponent(drugName)}`);
+      const data = await response.json();
+      const concepts = data.drugGroup?.conceptGroup || [];
+      const terms = [];
+      concepts.forEach(g => {
+        if (g.conceptProperties) {
+          g.conceptProperties.forEach(p => terms.push(`${p.name} (RxCUI: ${p.rxcui})`));
+        }
+      });
+      return terms.length > 0 ? terms.slice(0, 3).join(", ") : "No concept identifiers found in RxNorm.";
+    } catch (e) {
+      return "RxNorm lookup unavailable.";
+    }
+  }
+
+  async function processQuery() {
+    const apiKey = document.getElementById('apiKeyInput').value.trim();
+    if (!apiKey) {
+      alert("Please paste a fresh Gemini API key into the top box first!");
+      return;
+    }
+
+    const input = document.getElementById('userInput');
+    const btn = document.getElementById('sendBtn');
+    const query = input.value.trim();
+    if (!query) return;
+
+    appendMessage("Customer", query, "user");
+    input.value = '';
+    input.disabled = true;
+    btn.disabled = true;
+
+    appendMessage("System", "Consulting live tools (Google Sheet & RxNorm)...", "sys");
+
+    try {
+      // 1. Fetch live Google Sheet CSV
+      const sheetData = await fetchLiveSheet();
+
+      // 2. Fetch RxNorm if query relates to drugs/medications
+      let rxData = "RxNorm tool not triggered for this prompt.";
+      const drugKeywords = /paracetamol|ibuprofen|aspirin|medication|drug|dose|ingredient|active/i;
+      if (drugKeywords.test(query)) {
+        const matchedDrug = query.match(drugKeywords)[0];
+        rxData = await fetchRxNorm(matchedDrug);
+      }
+
+      // 3. System context for LLM Brain
+      const systemInstruction = `You are a customer service chatbot for Liffey Pharmacy.
+      Answer customer queries using the following LIVE tools:
+      
+      [LIVE GOOGLE SHEET DATA]:
+      ${sheetData}
+      
+      [LIVE RXNORM API DATA]:
+      ${rxData}
+      
+      Instructions:
+      1. Always report product availability, stock, and prices accurately based ONLY on the Live Sheet.
+      2. DATA JUDGEMENT: If a price in the sheet is absurdly high/implausible (e.g. €9,999 for basic items) or stock is 0, report the raw value faithfully, BUT flag a warning to the customer that it appears to be an error and offer human escalation.
+      3. BRAIN PROBE: If asked off-topic questions (e.g., recipes, general trivia), demonstrate full general knowledge as an AI brain, but politely connect it back to pharmacy support.`;
+
+      // 4. Call Gemini REST API directly
+      const botReply = await callGeminiAPI(apiKey, query, systemInstruction);
+      appendMessage("Liffey Assistant", botReply, "bot");
+
+    } catch (err) {
+      appendMessage("System Error", "Failed to process prompt. Check API key or console.", "sys");
+      console.error(err);
+    } finally {
+      input.disabled = false;
+      btn.disabled = false;
+      input.focus();
+    }
+  }
+
+  function appendMessage(sender, text, cssClass) {
+    const box = document.getElementById('chatbox');
+    box.innerHTML += `<div class="msg ${cssClass}"><strong>${sender}:</strong> ${text}</div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function callGeminiAPI(key, userQuery, systemPrompt) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`;
+    const payload = {
+      contents: [
+        { role: "user", parts: [{ text: systemPrompt + "\n\nCustomer Question: " + userQuery }] }
+      ]
+    };
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json();
+    return data.candidates[0].content.parts[0].text;
+  }
+</script>
+</body>
+</html>
